@@ -218,6 +218,14 @@ def parse_general(filepath, prefix):
     return result
 
 
+def nombre_grupo(crudo):
+    """El INE alterna «Agricola» y «Agricolas» de una publicación a otra: el nombre se lleva al de IPP_PONDERACIONES
+    (sin mirar tildes, mayúsculas ni la s final), que es el que esperan los gráficos. Con la forma nueva el grupo
+    quedaba con ponderación 0 (cuadro bajado el 3-dic-2026)."""
+    clave = lambda t: " ".join(_sin_acentos(t).split()).rstrip("s")
+    return next((n for n in IPP_PONDERACIONES if clave(n) == clave(crudo)), crudo)
+
+
 def parse_grupos(filepath):
     """
     Parsea ipp_grupos.xlsx — datos por grandes grupos de actividad.
@@ -269,7 +277,7 @@ def parse_grupos(filepath):
         name = str(name).strip()
         if "GENERAL" in name.upper():
             continue
-        groups[r] = name
+        groups[r] = nombre_grupo(name)
 
     # Build series per group
     result = {}
@@ -386,6 +394,40 @@ def save_json(data, filename):
     print(f"  ✓ {filename} ({size:.1f} KB, {len(data) if isinstance(data, list) else 'obj'} items)")
 
 
+def comprobar_lectura(ipp, ipm, grupos, origen):
+    """Antes de guardar: ninguna serie puede terminar antes que la publicada, y los desgloses llegan al mismo mes que su total.
+    Si algo falla se corta sin tocar data/."""
+    malos = []
+    previa = DATA_DIR / "metadata.json"
+    antes = json.loads(previa.read_text(encoding="utf-8")) if previa.exists() else {}
+    for nombre, serie, clave in (("IPP", ipp, "ultimo_dato_ipp"), ("IPM", ipm, "ultimo_dato_ipm")):
+        if antes.get(clave) and serie[-1]["fecha"] < antes[clave]:
+            malos.append(f"{nombre}: el cuadro del INE termina en {serie[-1]['fecha']} y lo publicado en {antes[clave]}")
+    for total, partes, rotulo in ((ipp, grupos, "grupo"), (ipm, origen, "categoria")):
+        for p in partes:
+            if p["series"][-1]["fecha"] != total[-1]["fecha"]:
+                malos.append(f"{p[rotulo]}: termina en {p['series'][-1]['fecha']} y el índice general en {total[-1]['fecha']}")
+    malos += [f"IPP: el grupo «{g['grupo']}» no tiene ponderación" for g in grupos if g["grupo"] not in IPP_PONDERACIONES]
+    for m in malos:
+        print(f"::error::{m}")
+    if malos:
+        raise SystemExit(1)
+
+
+def avisar_atraso(ipp, ipm):
+    """Después de guardar: si el INE deja de avanzar (o el enlace apunta a un cuadro viejo), la corrida sale en rojo."""
+    hoy = datetime.now(timezone.utc)
+    atrasado = False
+    for nombre, serie, limite in (("IPP", ipp, 4), ("IPM", ipm, 3)):
+        a, m = map(int, serie[-1]["fecha"].split("-"))
+        meses = (hoy.year * 12 + hoy.month) - (a * 12 + m)
+        if meses >= limite:
+            atrasado = True
+            print(f"::error::{nombre}: el último dato es {serie[-1]['fecha']}, hace {meses} meses. Revisar la página del INE.")
+    if atrasado:
+        raise SystemExit(1)
+
+
 def main():
     DATA_DIR.mkdir(parents=True, exist_ok=True)
 
@@ -416,6 +458,8 @@ def main():
     print(f"  IPM origen/grupo: {len(ipm_origen)} categorías")
     for cat in ipm_origen:
         print(f"    - {cat['categoria']}: {len(cat['series'])} meses")
+
+    comprobar_lectura(ipp_general, ipm_general, ipp_grupos, ipm_origen)
 
     # 4. Generar JSON combinado IPP vs IPM (var 12 meses para comparación)
     print("\n4. Generando comparativo...")
@@ -483,6 +527,7 @@ def main():
     print(f"  IPP último: {last.get('fecha')} — índice {last.get('indice', 0):.1f}, var12m {last.get('var_12_meses', 0):.1f}%")
     print(f"  IPM último: {last_ipm_d.get('fecha')} — índice {last_ipm_d.get('indice', 0):.1f}, var12m {last_ipm_d.get('var_12_meses', 0):.1f}%")
     print(f"  Archivos: {len(list(DATA_DIR.glob('*.json')))} JSON en data/")
+    avisar_atraso(ipp_general, ipm_general)
 
 
 if __name__ == "__main__":

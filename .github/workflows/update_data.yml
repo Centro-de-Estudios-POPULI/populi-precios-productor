@@ -2,7 +2,9 @@ name: Actualizar datos IPP/IPM
 
 on:
   schedule:
-    - cron: '17 15 16,18,20 * *'
+    # El INE publica el IPM a mediados de mes y el IPP varios días después (el de noviembre de 2026
+    # salió pasado el 20 de diciembre): con 16, 18 y 20 el IPP quedaba un mes atrás.
+    - cron: '17 15 3,10,16,18,20,23,27 * *'
   workflow_dispatch:
 
 jobs:
@@ -24,7 +26,9 @@ jobs:
       - name: Ejecutar scraper
         run: python scripts/scrape_precios.py
 
+      # Aunque el control de atraso haya marcado error: lo que sí se leyó bien se publica igual.
       - name: Commit y push si hay datos nuevos
+        if: ${{ !cancelled() }}
         run: |
           git config user.name "github-actions[bot]"
           git config user.email "github-actions[bot]@users.noreply.github.com"
